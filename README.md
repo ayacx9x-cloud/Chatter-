@@ -8,6 +8,9 @@ group chat ("Everyone") or privately with any other person. Built with Node.js, 
 - One group chat with everyone, plus private one-to-one chats
 - Messages and accounts are saved in a database
 - Save any person under your own name for them ("Save as…" in a private chat); only you see it
+- Reply to a message, delete a message for everyone (your own) or just for you, and clear a chat for yourself
+- "Seen" / "Not seen" on your messages in private chats
+- An "about" line for each person, shown in private chats
 - Online/offline dots, unread badges, typing indicator
 - Works on phones and desktops
 

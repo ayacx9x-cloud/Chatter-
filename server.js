@@ -19,6 +19,7 @@ const SECRET = process.env.SESSION_SECRET ||
 // ---- helpers
 const keyOf = (name) => name.toLowerCase();
 const convoOf = (a, b) => (b ? "dm:" + [keyOf(a), keyOf(b)].sort().join("|") : "group");
+const inConvo = (convo, key) => convo === "group" || convo.slice(3).split("|").includes(key);
 const validName = (n) => /^[A-Za-z0-9_\- ]{2,20}$/.test(n);
 
 function hashPassword(pw, salt = crypto.randomBytes(16).toString("hex")) {
@@ -43,9 +44,9 @@ function readToken(token) {
 // ---- presence
 const online = new Map(); // user key -> number of open connections
 async function broadcastUsers() {
-  const names = await store.listUsers();
-  names.sort((a, b) => a.localeCompare(b));
-  io.to("authed").emit("users", names.map((name) => ({ name, online: online.has(keyOf(name)) })));
+  const list = await store.listUsers();
+  list.sort((a, b) => a.name.localeCompare(b.name));
+  io.to("authed").emit("users", list.map((u) => ({ name: u.name, about: u.about || "", online: online.has(keyOf(u.name)) })));
 }
 
 io.on("connection", (socket) => {
@@ -91,7 +92,7 @@ io.on("connection", (socket) => {
     socket.join("authed");
     socket.join("user:" + key);
     online.set(key, (online.get(key) || 0) + 1);
-    ack({ ok: true, name: user.name, token: makeToken(key), nicknames: await store.getNicknames(key) });
+    ack({ ok: true, name: user.name, about: user.about || "", token: makeToken(key), nicknames: await store.getNicknames(key) });
     await broadcastUsers();
   }));
 
@@ -99,7 +100,12 @@ io.on("connection", (socket) => {
     if (!socket.data.key || typeof ack !== "function") return;
     const target = other ? await store.getUser(keyOf(String(other))) : null;
     if (other && !target) return ack({ ok: false, error: "User not found." });
-    ack({ ok: true, messages: await store.history(convoOf(socket.data.name, target?.name)) });
+    const convo = convoOf(socket.data.name, target?.name);
+    ack({
+      ok: true,
+      messages: await store.history(convo, socket.data.key),
+      seenUpTo: target ? await store.getRead(keyOf(target.name), convo) : 0, // how far the other person has read
+    });
   }));
 
   socket.on("send", safe(async (data, ack) => {
@@ -115,10 +121,63 @@ io.on("connection", (socket) => {
       if (!target) return typeof ack === "function" && ack({ ok: false, error: "User not found." });
       to = target.name;
     }
-    const msg = { from: socket.data.name, to, text, time: now };
-    await store.addMessage(convoOf(msg.from, to), msg);
+    const convo = convoOf(socket.data.name, to);
+    let replyTo = null;
+    if (data?.replyTo != null) {
+      const original = await store.getMessage(data.replyTo);
+      if (original && original.convo === convo && !original.deleted) replyTo = original.id;
+    }
+    const saved = await store.addMessage(convo, { from: socket.data.name, to, text, time: now, replyTo });
+    const msg = { id: saved.id, from: saved.from, to: saved.to, text: saved.text, time: saved.time, deleted: false, reply: saved.reply };
     if (to) io.to("user:" + keyOf(to)).to("user:" + socket.data.key).emit("message", msg);
     else io.to("authed").emit("message", msg);
+  }));
+
+  // I have seen this private chat up to message `id`. Tells the other person.
+  socket.on("read", safe(async (data) => {
+    if (!socket.data.key || !data?.with) return;
+    const msg = await store.getMessage(data.id);
+    const otherKey = keyOf(String(data.with));
+    if (!msg || msg.convo !== convoOf(socket.data.key, otherKey) || otherKey === socket.data.key) return;
+    await store.setRead(socket.data.key, msg.convo, msg.id);
+    io.to("user:" + otherKey).emit("seen", { by: socket.data.name, id: msg.id });
+  }));
+
+  // Delete a message: for everyone (sender only) or just for me.
+  socket.on("deleteMessage", safe(async (data, ack) => {
+    if (!socket.data.key) return;
+    const reply = typeof ack === "function" ? ack : () => {};
+    const msg = await store.getMessage(data?.id);
+    if (!msg || !inConvo(msg.convo, socket.data.key)) return reply({ ok: false, error: "Message not found." });
+    if (data?.forEveryone) {
+      if (keyOf(msg.from) !== socket.data.key) return reply({ ok: false, error: "You can only delete your own messages for everyone." });
+      await store.deleteForEveryone(msg.id);
+      const target = msg.to ? io.to("user:" + keyOf(msg.to)).to("user:" + socket.data.key) : io.to("authed");
+      target.emit("messageDeleted", { id: msg.id });
+    } else {
+      await store.hideMessage(socket.data.key, msg.id);
+      io.to("user:" + socket.data.key).emit("messageHidden", { id: msg.id });
+    }
+    reply({ ok: true });
+  }));
+
+  // Clear a chat for me only. Other people keep their copy.
+  socket.on("clearChat", safe(async (other, ack) => {
+    if (!socket.data.key) return;
+    const reply = typeof ack === "function" ? ack : () => {};
+    const target = other ? await store.getUser(keyOf(String(other))) : null;
+    if (other && !target) return reply({ ok: false, error: "User not found." });
+    await store.clearChat(socket.data.key, convoOf(socket.data.name, target?.name));
+    reply({ ok: true });
+    io.to("user:" + socket.data.key).emit("chatCleared", { with: target ? target.name : null });
+  }));
+
+  socket.on("setAbout", safe(async (text, ack) => {
+    if (!socket.data.key) return;
+    const about = String(text ?? "").replace(/\s+/g, " ").trim().slice(0, 140);
+    await store.setAbout(socket.data.key, about);
+    if (typeof ack === "function") ack({ ok: true, about });
+    await broadcastUsers();
   }));
 
   // Save a personal name for another user. Only the person who set it ever sees it.

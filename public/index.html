@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Chat</title>
+<link rel="icon" href="data:,">
 <style>
   :root {
     --bg: #0f1419; --panel: #171d25; --panel2: #1f2731; --line: #2a3441;
@@ -78,6 +79,32 @@
   .msg .who { font-weight: 650; color: var(--text); margin-right: 6px; }
   .day, .hint { align-self: center; font-size: 12.5px; color: var(--muted); padding: 4px 0; }
 
+  .msg .body.gone { font-style: italic; color: var(--muted); }
+  .msg.mine .body.gone { color: #b6e6d2; }
+  .quote { border-left: 3px solid var(--accent); background: rgba(0,0,0,.22); border-radius: 6px;
+    padding: 4px 8px; margin: 2px 0 5px; font-size: 13px; cursor: pointer;
+    max-height: 3.2em; overflow: hidden; white-space: normal; }
+  .quote b { display: block; font-size: 12px; color: var(--accent); }
+  .acts { display: none; gap: 6px; margin-top: 6px; }
+  .msg:hover .acts, .msg.sel .acts { display: flex; }
+  .acts button { background: rgba(0,0,0,.28); border: 0; border-radius: 7px; padding: 3px 9px;
+    font-size: 12px; cursor: pointer; color: var(--text); }
+  .acts button:hover { background: rgba(0,0,0,.5); }
+  .msg.flash { outline: 2px solid var(--accent); }
+  #replyBar { display: flex; align-items: center; gap: 10px; margin: 0 18px; padding: 8px 12px;
+    background: var(--panel2); border-left: 3px solid var(--accent); border-radius: 8px; font-size: 13px; }
+  #replyBar div { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #replyBar b { color: var(--accent); margin-right: 6px; }
+  #replyBar button { background: transparent; border: 0; color: var(--muted); cursor: pointer; font-size: 16px; }
+  .me .about { color: var(--muted); font-size: 13px; margin-top: 4px; cursor: pointer; overflow-wrap: anywhere; }
+  .me .about:hover { color: var(--text); }
+  #aboutLine { font-size: 13px; color: var(--muted); font-style: italic; overflow-wrap: anywhere; }
+  .hbtns { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+  .danger { background: #c94a4a; color: #fff; }
+  dialog .col { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+  .item .label small.typ, #subtitle.typ { color: var(--accent); font-style: italic; }
+  .seen { margin-left: 8px; }
+  .seen.yes { color: #7fe3ff; font-weight: 650; }
   .item .label small { color: var(--muted); margin-left: 6px; }
   dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line);
     border-radius: 16px; padding: 24px; width: min(92vw, 380px); }
@@ -98,6 +125,7 @@
     aside.open { transform: none; box-shadow: 0 0 0 100vmax rgba(0,0,0,.5); }
     #menuBtn { display: inline-block; }
     .msg { max-width: 88%; }
+    header .ghost { padding: 6px 9px; font-size: 13px; }
   }
 </style>
 </head>
@@ -118,7 +146,8 @@
 
 <section id="app" hidden>
   <aside id="side">
-    <div class="me"><small>Signed in as</small><b id="meName"></b></div>
+    <div class="me"><small>Signed in as</small><b id="meName"></b>
+      <div class="about" id="myAbout" title="Click to edit your about"></div></div>
     <div id="list">
       <h2 style="margin-left:10px">Group</h2>
       <div id="groupSlot"></div>
@@ -129,14 +158,17 @@
   </aside>
   <main>
     <header>
-      <div><div id="title"></div><div id="subtitle"></div></div>
-      <div style="display:flex;gap:8px;align-items:center">
+      <div style="min-width:0"><div id="title"></div><div id="subtitle"></div><div id="aboutLine"></div></div>
+      <div class="hbtns">
         <button class="ghost" id="renameBtn" hidden>Save as…</button>
+        <button class="ghost" id="clearBtn">Clear chat</button>
         <button class="ghost" id="menuBtn">Chats<span class="badge" id="menuBadge" hidden></span></button>
       </div>
     </header>
     <div id="messages" aria-live="polite"></div>
     <div id="typing"></div>
+    <div id="replyBar" hidden><div><b id="replyWho"></b><span id="replyText"></span></div>
+      <button id="replyCancel" title="Cancel reply" aria-label="Cancel reply">✕</button></div>
     <form id="form">
       <input id="input" maxlength="1000" autocomplete="off" placeholder="Type a message…">
       <button class="btn" type="submit">Send</button>
@@ -156,6 +188,35 @@
   </div>
 </dialog>
 
+<dialog id="delDialog">
+  <h3>Delete message?</h3>
+  <p id="delInfo"></p>
+  <div class="col">
+    <button class="btn danger" id="delAll">Delete for everyone</button>
+    <button class="ghost" id="delMe">Delete for me</button>
+    <button class="ghost" id="delCancel">Cancel</button>
+  </div>
+</dialog>
+
+<dialog id="clearDialog">
+  <h3>Clear this chat?</h3>
+  <p>All messages in this chat will be removed for you only. Other people will still see them, and new messages will appear as normal.</p>
+  <div class="row">
+    <button class="ghost" id="clearCancel">Cancel</button>
+    <button class="btn danger" id="clearOk">Clear chat</button>
+  </div>
+</dialog>
+
+<dialog id="aboutDialog">
+  <h3>Your about</h3>
+  <p>A short line about you. Everyone can see it when they open a private chat with you.</p>
+  <input id="aboutInput" maxlength="140" autocomplete="off" placeholder="e.g. Hey there! I am using Chat.">
+  <div class="row">
+    <button class="ghost" id="aboutCancel">Cancel</button>
+    <button class="btn" id="aboutSave">Save</button>
+  </div>
+</dialog>
+
 <script src="/socket.io/socket.io.js"></script>
 <script>
   const $ = (id) => document.getElementById(id);
@@ -167,6 +228,11 @@
   const unread = new Map();         // conversation id -> count
   const typers = new Map();         // conversation id -> Set of names
   let loadId = 0;
+  let seenUpTo = 0;                 // in the open private chat: last message id the other person has seen
+  let lastReadSent = 0;
+  let myAbout = "";
+  let replyingTo = null;            // message I am replying to
+  const shown = new Map();          // id -> message currently on screen
   let nicks = {};                   // lowercase username -> the name I saved them as
   const show = (name) => nicks[name.toLowerCase()] || name;
 
@@ -177,8 +243,10 @@
   function onLoggedIn(res) {
     me = res.name;
     nicks = res.nicknames || {};
+    myAbout = res.about || "";
     setToken(res.token);
     $("meName").textContent = me;
+    renderMyAbout();
     $("login").hidden = true; $("app").hidden = false;
     $("pass").value = "";
     openChat(current);
@@ -213,7 +281,9 @@
     const b = document.createElement("button");
     b.className = "item" + (id === current ? " active" : "");
     const l = document.createElement("span"); l.className = "label"; l.textContent = label;
-    if (id && label !== id) { const sm = document.createElement("small"); sm.textContent = id; l.append(sm); }
+    if ((typers.get(id) || new Set()).size) {
+      const sm = document.createElement("small"); sm.className = "typ"; sm.textContent = "typing…"; l.append(sm);
+    } else if (id && label !== id) { const sm = document.createElement("small"); sm.textContent = id; l.append(sm); }
     b.append(lead, l);
     const n = unread.get(id) || 0;
     if (n) { const s = document.createElement("span"); s.className = "badge"; s.textContent = n > 99 ? "99+" : n; b.append(s); }
@@ -232,7 +302,9 @@
     } else {
       $("people").replaceChildren(...others.map((u) => {
         const d = document.createElement("span"); d.className = "dot" + (u.online ? " on" : "");
-        return item(u.name, show(u.name), d);
+        const b = item(u.name, show(u.name), d);
+        if (u.about) b.title = u.about;
+        return b;
       }));
     }
     let total = 0; unread.forEach((n) => (total += n));
@@ -251,9 +323,20 @@
       $("subtitle").textContent = "Private chat · " + (show(current) !== current ? `username: ${current} · ` : "") +
         (u && u.online ? "online" : "offline");
     }
+    const ty = [...(typers.get(current) || [])];
+    $("subtitle").classList.toggle("typ", ty.length > 0);
+    if (ty.length) $("subtitle").textContent = current === GROUP
+      ? (ty.length === 1 ? show(ty[0]) + " is typing…" : ty.length + " people are typing…") : "typing…";
     $("renameBtn").hidden = current === GROUP;
+    const cu = current === GROUP ? null : users.find((x) => x.name === current);
+    $("aboutLine").textContent = cu && cu.about ? "About: " + cu.about : "";
   }
-  socket.on("users", (list) => { users = list; renderList(); });
+  socket.on("users", (list) => {
+    users = list;
+    const mine = list.find((u) => u.name === me);
+    if (mine) { myAbout = mine.about || ""; renderMyAbout(); }
+    renderList();
+  });
 
   // ---------- messages
   const convoId = (m) => (m.to === null ? GROUP : (m.from === me ? m.to : m.from));
@@ -269,25 +352,157 @@
     }
     const el = document.createElement("div");
     el.className = "msg" + (m.from === me ? " mine" : "");
+    el.dataset.id = m.id;
+    shown.set(m.id, m);
     const meta = document.createElement("div"); meta.className = "meta";
     const who = document.createElement("span"); who.className = "who"; who.textContent = m.from === me ? "You" : show(m.from);
     meta.append(who, d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
-    const body = document.createElement("div"); body.textContent = m.text;
-    el.append(meta, body);
+    if (m.from === me && m.to !== null) {
+      const sn = document.createElement("span"); sn.className = "seen"; meta.append(sn);
+    }
+    el.append(meta);
+    paintSeen(el, m);
+    if (m.reply && !m.deleted) {
+      const q = document.createElement("div"); q.className = "quote"; q.dataset.reply = m.reply.id;
+      const qb = document.createElement("b"); qb.textContent = m.reply.from === me ? "You" : show(m.reply.from);
+      const qt = document.createElement("span"); qt.textContent = m.reply.deleted ? "Deleted message" : m.reply.text;
+      q.append(qb, qt);
+      q.onclick = (e) => { e.stopPropagation(); jumpTo(m.reply.id); };
+      el.append(q);
+    }
+    const body = document.createElement("div"); body.className = "body";
+    el.append(body);
+    const acts = document.createElement("div"); acts.className = "acts";
+    const rb = document.createElement("button"); rb.type = "button"; rb.textContent = "Reply"; rb.className = "replyAct";
+    rb.onclick = (e) => { e.stopPropagation(); startReply(m.id); };
+    const db = document.createElement("button"); db.type = "button"; db.textContent = "Delete";
+    db.onclick = (e) => { e.stopPropagation(); askDelete(m.id); };
+    acts.append(rb, db);
+    el.append(acts);
+    el.onclick = () => {
+      const was = el.classList.contains("sel");
+      document.querySelectorAll(".msg.sel").forEach((x) => x.classList.remove("sel"));
+      if (!was) el.classList.add("sel");
+    };
+    paintBody(el, m);
     box.append(el);
     if (nearBottom || m.from === me) box.scrollTop = box.scrollHeight;
   }
+  // ---------- seen / not seen (private chats)
+  function paintSeen(el, m) {
+    const sn = el.querySelector(".seen");
+    if (!sn) return;
+    const yes = m.id <= seenUpTo;
+    sn.textContent = yes ? "✓✓ Seen" : "✓ Not seen";
+    sn.classList.toggle("yes", yes);
+  }
+  function refreshSeen() { shown.forEach((m, id) => { const el = elOf(id); if (el) paintSeen(el, m); }); }
+  function markRead() {
+    if (!me || current === GROUP || document.hidden) return;
+    let last = 0;
+    shown.forEach((m) => { if (m.from !== me && m.id > last) last = m.id; });
+    if (last > lastReadSent) { lastReadSent = last; socket.emit("read", { with: current, id: last }); }
+  }
+  socket.on("seen", ({ by, id }) => {
+    if (by === current && id > seenUpTo) { seenUpTo = id; refreshSeen(); }
+  });
+
+  function paintBody(el, m) {
+    const body = el.querySelector(".body");
+    body.classList.toggle("gone", !!m.deleted);
+    body.textContent = m.deleted ? "This message was deleted" : m.text;
+    el.querySelector(".replyAct").hidden = !!m.deleted;
+    if (m.deleted) el.querySelector(".quote")?.remove();
+  }
+  const elOf = (id) => document.querySelector(`#messages .msg[data-id="${Number(id)}"]`);
+  function jumpTo(id) {
+    const el = elOf(id);
+    if (!el) return;
+    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    el.classList.add("flash"); setTimeout(() => el.classList.remove("flash"), 1200);
+  }
+  function removeShown(id) {
+    elOf(id)?.remove(); shown.delete(id);
+    if (replyingTo && replyingTo.id === id) cancelReply();
+  }
+
+  // ---------- reply
+  function startReply(id) {
+    const m = shown.get(id);
+    if (!m || m.deleted) return;
+    replyingTo = m;
+    $("replyWho").textContent = m.from === me ? "You" : show(m.from);
+    $("replyText").textContent = m.text;
+    $("replyBar").hidden = false;
+    $("input").focus();
+  }
+  function cancelReply() { replyingTo = null; $("replyBar").hidden = true; }
+  $("replyCancel").onclick = cancelReply;
+
+  // ---------- delete
+  let deleting = null;
+  function askDelete(id) {
+    const m = shown.get(id);
+    if (!m) return;
+    deleting = id;
+    const canAll = m.from === me && !m.deleted;
+    $("delAll").hidden = !canAll;
+    $("delInfo").textContent = canAll
+      ? "Delete for everyone removes it for all people in this chat. Delete for me only hides it from you."
+      : "This hides the message from you only. Other people will still see it.";
+    $("delDialog").showModal();
+  }
+  function doDelete(forEveryone) {
+    socket.emit("deleteMessage", { id: deleting, forEveryone }, () => {});
+    $("delDialog").close();
+  }
+  $("delAll").onclick = () => doDelete(true);
+  $("delMe").onclick = () => doDelete(false);
+  $("delCancel").onclick = () => $("delDialog").close();
+  socket.on("messageDeleted", ({ id }) => {
+    const m = shown.get(id), el = elOf(id);
+    if (m && el) { m.deleted = true; m.text = ""; paintBody(el, m); }
+    document.querySelectorAll(`#messages .quote[data-reply="${Number(id)}"] span`).forEach((x) => (x.textContent = "Deleted message"));
+    if (replyingTo && replyingTo.id === id) cancelReply();
+  });
+  socket.on("messageHidden", ({ id }) => removeShown(id));
+
+  // ---------- clear chat (for me only)
+  $("clearBtn").onclick = () => $("clearDialog").showModal();
+  $("clearCancel").onclick = () => $("clearDialog").close();
+  $("clearOk").onclick = () => { socket.emit("clearChat", current || null, () => {}); $("clearDialog").close(); };
+  socket.on("chatCleared", (d) => {
+    const id = d.with || GROUP;
+    unread.delete(id);
+    if (id === current) openChat(current); else renderList();
+  });
+
+  // ---------- about
+  function renderMyAbout() { $("myAbout").textContent = myAbout || "Add an about…"; }
+  $("myAbout").onclick = () => { $("aboutInput").value = myAbout; $("aboutDialog").showModal(); $("aboutInput").select(); };
+  function saveAbout() {
+    socket.emit("setAbout", $("aboutInput").value, (res) => {
+      if (res && res.ok) { myAbout = res.about; renderMyAbout(); }
+      $("aboutDialog").close();
+    });
+  }
+  $("aboutSave").onclick = saveAbout;
+  $("aboutCancel").onclick = () => $("aboutDialog").close();
+  $("aboutInput").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); saveAbout(); } });
+
   function openChat(id) {
+    if (id !== current) cancelReply();
     current = id;
     unread.delete(id);
     renderList(); renderTyping();
     const box = $("messages");
-    box.replaceChildren(); lastDay = "";
+    box.replaceChildren(); lastDay = ""; shown.clear(); seenUpTo = 0; lastReadSent = 0;
     const myLoad = ++loadId;
     socket.emit("history", id || null, (res) => {
       if (myLoad !== loadId) return;
-      box.replaceChildren(); lastDay = "";
+      box.replaceChildren(); lastDay = ""; shown.clear();
       if (!res.ok) { current = GROUP; return openChat(GROUP); }
+      seenUpTo = res.seenUpTo || 0;
       if (!res.messages.length) {
         const h = document.createElement("div"); h.className = "hint";
         h.textContent = id ? `This is the start of your private chat with ${show(id)}.` : "No messages yet. Say hello!";
@@ -295,25 +510,25 @@
       }
       res.messages.forEach(addMessage);
       box.scrollTop = box.scrollHeight;
+      markRead();
     });
     $("input").placeholder = id ? `Message ${show(id)}…` : "Message everyone…";
     if (matchMedia("(min-width: 701px)").matches) $("input").focus();
   }
   socket.on("message", (m) => {
     const id = convoId(m);
-    if (id === current && !document.hidden) {
+    if (id === current) {
       document.querySelector("#messages .hint")?.remove();
       addMessage(m);
-    } else if (id === current) {
-      document.querySelector("#messages .hint")?.remove();
-      addMessage(m);
-      if (m.from !== me) { unread.set(id, (unread.get(id) || 0) + 1); renderList(); }
+      markRead();
+      if (document.hidden && m.from !== me) { unread.set(id, (unread.get(id) || 0) + 1); renderList(); }
     } else if (m.from !== me) {
       unread.set(id, (unread.get(id) || 0) + 1); renderList();
     }
   });
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && unread.has(current)) { unread.delete(current); renderList(); }
+    markRead();
   });
 
   // ---------- typing
@@ -329,9 +544,9 @@
     const set = typers.get(id) || new Set(); typers.set(id, set);
     const k = id + "|" + from;
     clearTimeout(typingTimers.get(k));
-    if (isTyping) { set.add(from); typingTimers.set(k, setTimeout(() => { set.delete(from); renderTyping(); }, 4000)); }
+    if (isTyping) { set.add(from); typingTimers.set(k, setTimeout(() => { set.delete(from); renderTyping(); renderList(); }, 4000)); }
     else set.delete(from);
-    renderTyping();
+    renderTyping(); renderList();
   });
   let typingTimer = null, amTyping = false, typingTo = null;
   function setTyping(v) {
@@ -350,8 +565,9 @@
     e.preventDefault();
     const text = $("input").value.trim();
     if (!text) return;
-    socket.emit("send", { to: current || null, text });
+    socket.emit("send", { to: current || null, text, replyTo: replyingTo ? replyingTo.id : null });
     $("input").value = "";
+    cancelReply();
     clearTimeout(typingTimer); setTyping(false);
   });
 

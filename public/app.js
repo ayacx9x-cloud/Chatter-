@@ -32,6 +32,8 @@
     back: "M15 5l-7 7 7 7",
     check: "M5 12.5l4.5 4.5L19 7.5",
     users: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14.5a6 6 0 0 1 3.5 5.5",
+    image: "M4 5h16v14H4zM4 16l4.5-4.5 3.5 3.5 3-3 5 5M9 9.5h.01",
+    smile: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM8.5 14.5a4.5 4.5 0 0 0 7 0M9 9.5h.01M15 9.5h.01",
     link: "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1",
   };
   function icon(name) {
@@ -139,6 +141,8 @@
   const pref = (k, v) => { try { if (v === undefined) return localStorage.getItem("chat-" + k); localStorage.setItem("chat-" + k, v); } catch { return null; } };
   const nameOf = (key, fallback) => S.nicknames[key] || fallback || key;
   const convoOf = (id) => S.convos.find((c) => c.id === id);
+  // Short text for a message in lists, replies, pins and notifications.
+  const previewOf = (m) => m.deleted ? "Message deleted" : m.kind === "sticker" ? "Sticker " + (m.text || "") : m.kind === "gif" ? "GIF" : m.kind === "image" ? "Photo" + (m.text ? ": " + m.text : "") : m.text;
   const isStaff = () => me && me.role !== "user";
   const RANK = { user: 0, support: 1, moderator: 2, super: 3 };
   const can = (role) => me && RANK[me.role] >= RANK[role];
@@ -339,7 +343,7 @@
     for (const c of list) {
       const typing = typers.get(c.id) && typers.get(c.id).size;
       const preview = typing ? h("span", { class: "typing small" }, "typing…")
-        : h("span", { class: "muted small" }, c.last ? (c.last.from === me.key ? "You: " : "") + (c.last.deleted ? "Message deleted" : c.last.text) : "No messages yet");
+        : h("span", { class: "muted small" }, c.last ? (c.last.from === me.key ? "You: " : "") + previewOf(c.last) : "No messages yet");
       out.push(h("button", { class: "row" + (c.id === current ? " on" : ""), onclick: () => openConvo(c.id) },
         avatar(c.other, "", c.online),
         h("div", { class: "mid" }, h("span", { class: "name" }, nameOf(c.other.key, c.other.name), verifiedMark(c.other)), preview),
@@ -441,7 +445,7 @@
   // ---------------------------------------------------------------- chat pane
   const isGroup = () => current === "group";
   async function openConvo(id) {
-    if (id !== current) cancelReply();
+    if (id !== current) { cancelReply(); closePicker(); }
     current = id; pinsOpen = false; $("menu").hidden = true;
     showChat();
     msgs = []; more = false; seenUpTo = 0; deliveredUpTo = 0; lastReadSent = 0; pins = [];
@@ -534,7 +538,7 @@
     $("pinPanel").hidden = !(pinsOpen && pins.length && !isGroup());
     if ($("pinPanel").hidden) return;
     $("pinPanel").replaceChildren(...pins.map((p) => h("div", { class: "pin" }, h("span", { class: "muted", style: "margin-top:2px" }, icon("pin")),
-      h("div", { class: "mid", onclick: () => jumpTo(p.id) }, h("div", { class: "text" }, h("b", {}, (p.from === me.key ? "You" : nameOf(p.from, p.fromName)) + ": "), p.text),
+      h("div", { class: "mid", onclick: () => jumpTo(p.id) }, h("div", { class: "text" }, h("b", {}, (p.from === me.key ? "You" : nameOf(p.from, p.fromName)) + ": "), previewOf(p)),
         h("div", { class: "muted small" }, `Pinned by ${p.by === me.key ? "you" : nameOf(p.by, p.byName)} · ${fmtDate(p.time)}`)),
       h("button", { class: "btn small ghost", onclick: () => setPin(p.id, false) }, "Unpin"))));
   }
@@ -547,15 +551,55 @@
     if (m.id <= deliveredUpTo) return ["Delivered", ""];
     return ["Sent", ""];
   }
+  // ---- photos, GIFs and stickers
+  const mediaCache = new Map(); // message id -> object URL (or a promise while loading)
+  function loadMedia(id) {
+    if (!mediaCache.has(id)) {
+      mediaCache.set(id, raw("media", { id }).then((r) => {
+        if (!r.ok) { mediaCache.delete(id); return null; }
+        const url = URL.createObjectURL(new Blob([r.data], { type: r.mime }));
+        mediaCache.set(id, url);
+        return url;
+      }));
+    }
+    return mediaCache.get(id);
+  }
+  function viewPicture(src) {
+    const dlg = h("dialog", { class: "viewer" }, h("img", { src, alt: "Picture" }),
+      h("div", { class: "actions" }, h("a", { class: "btn ghost small", href: src, download: "chatter-picture", target: "_blank", rel: "noopener" }, "Download"),
+        h("button", { class: "btn small", onclick: () => { dlg.close(); dlg.remove(); } }, "Close")));
+    dlg.addEventListener("click", (e) => { if (e.target === dlg) { dlg.close(); dlg.remove(); } });
+    dlg.addEventListener("close", () => dlg.remove());
+    document.body.append(dlg); dlg.showModal();
+  }
+  function mediaNode(m) {
+    const w = (m.media && m.media.w) || 0, hh = (m.media && m.media.h) || 0;
+    const img = h("img", { alt: m.kind === "gif" ? "GIF" : "Photo", decoding: "async" });
+    const box = h("div", { class: "media loading", style: w && hh ? `aspect-ratio:${w}/${hh};width:${Math.min(320, w)}px` : "min-height:120px;width:240px" }, img,
+      m.kind === "gif" && h("span", { class: "tag" }, "GIF"));
+    const show = (src) => { if (!src) { box.classList.remove("loading"); box.append(h("span", { class: "muted small", style: "position:absolute;inset:0;display:grid;place-items:center" }, "Picture unavailable")); return; }
+      img.onload = () => { box.classList.remove("loading"); if (!(w && hh)) { box.style.minHeight = ""; } };
+      img.src = src; box.onclick = (e) => { e.stopPropagation(); viewPicture(src); }; };
+    if (m.url) { img.referrerPolicy = "no-referrer"; img.loading = "lazy"; show(m.url); }
+    else { const got = loadMedia(m.id); if (typeof got === "string") show(got); else got.then(show); }
+    return box;
+  }
+  function bodyNode(m) {
+    if (m.deleted) return h("div", { class: "body gone" }, "This message was deleted");
+    if (m.kind === "sticker") return h("div", { class: "body sticker", title: "Sticker" }, m.text);
+    if (m.media || m.url) return h("div", { class: "body" }, mediaNode(m), m.text || null);
+    return h("div", { class: "body" }, m.text);
+  }
+
   function messageNode(m) {
     const mine = m.from === me.key, pinned = pins.some((p) => p.id === m.id);
     const meta = h("div", { class: "meta" }, h("span", { class: "who" }, mine ? "You" : nameOf(m.from, m.fromName), !mine && verifiedMark(m)),
       h("span", {}, fmtTime(m.time)), pinned && h("span", { class: "pinned-mark", title: "Pinned" }, icon("pin")));
     if (mine && !isGroup() && !m.deleted) { const [label, cls] = statusOf(m); meta.append(h("span", { class: "status " + cls }, label)); }
-    const bubble = h("div", { class: "msg", dataset: { id: m.id } }, meta,
+    const bubble = h("div", { class: "msg" + (m.kind === "sticker" && !m.deleted ? " bare" : ""), dataset: { id: m.id } }, meta,
       m.reply && !m.deleted && h("div", { class: "quote", onclick: (e) => { e.stopPropagation(); jumpTo(m.reply.id); } },
-        h("b", {}, m.reply.from === me.key ? "You" : nameOf(m.reply.from, m.reply.fromName)), m.reply.deleted ? "Deleted message" : m.reply.text),
-      h("div", { class: "body" + (m.deleted ? " gone" : "") }, m.deleted ? "This message was deleted" : m.text),
+        h("b", {}, m.reply.from === me.key ? "You" : nameOf(m.reply.from, m.reply.fromName)), m.reply.deleted ? "Deleted message" : previewOf(m.reply)),
+      bodyNode(m),
       h("div", { class: "acts" },
         !m.deleted && h("button", { type: "button", onclick: (e) => { e.stopPropagation(); startReply(m); } }, "Reply"),
         !m.deleted && !isGroup() && h("button", { type: "button", onclick: (e) => { e.stopPropagation(); setPin(m.id, !pinned); } }, pinned ? "Unpin" : "Pin"),
@@ -630,7 +674,7 @@
   function startReply(m) {
     replyingTo = m;
     $("replyWho").textContent = m.from === me.key ? "You" : nameOf(m.from, m.fromName);
-    $("replyText").textContent = m.text; $("replyBar").hidden = false; $("input").focus();
+    $("replyText").textContent = previewOf(m); $("replyBar").hidden = false; $("input").focus();
   }
   function cancelReply() { replyingTo = null; $("replyBar").hidden = true; }
   $("replyCancel").onclick = cancelReply;
@@ -656,8 +700,85 @@
     else if (c && c.blocked) note = "You have blocked this person. Unblock them to send a message.";
     $("composerNote").hidden = !note; $("composerNote").textContent = note;
     $("input").disabled = !!note; $("sendBtn").disabled = !!note;
+    for (const id of ["imgBtn", "stickerBtn", "gifBtn"]) $(id).disabled = !!note;
+    if (note) closePicker();
     $("input").placeholder = note ? "" : isGroup() ? "Message everyone…" : c ? `Message ${nameOf(c.other.key, c.other.name)}…` : "Type a message…";
   }
+  $("imgBtn").append(icon("image")); $("stickerBtn").append(icon("smile"));
+  let pickerOpen = null;
+  function closePicker() { pickerOpen = null; $("picker").hidden = true; $("stickerBtn").classList.remove("on"); $("gifBtn").classList.remove("on"); }
+  async function sendSpecial(payload) {
+    if (!current) return false;
+    const reply = replyingTo ? replyingTo.id : null;
+    const r = await rpc("send", { convo: current, replyTo: reply, ...payload });
+    if (!r.ok) { if (r.blockedContent) toast("Message not sent", "Sexual words and comments aren't allowed in chats.", { bad: true, ms: 7000 }); else oops(r); return false; }
+    cancelReply();
+    return true;
+  }
+  $("stickerBtn").onclick = () => {
+    if (pickerOpen === "sticker") return closePicker();
+    closePicker(); pickerOpen = "sticker"; $("stickerBtn").classList.add("on");
+    $("picker").replaceChildren(h("h4", {}, "Stickers"), h("div", { class: "sticker-grid" }, (S.stickers || []).map((st) =>
+      h("button", { type: "button", "aria-label": "Sticker " + st, onclick: () => { sendSpecial({ kind: "sticker", sticker: st }); closePicker(); } }, st))));
+    $("picker").hidden = false;
+  };
+  $("gifBtn").onclick = () => {
+    if (pickerOpen === "gif") return closePicker();
+    closePicker(); pickerOpen = "gif"; $("gifBtn").classList.add("on");
+    const upload = h("button", { class: "btn small ghost", type: "button", onclick: () => { $("fileInput").accept = "image/gif"; $("fileInput").click(); } }, "Upload a GIF");
+    if (!S.gifSearch) {
+      $("picker").replaceChildren(h("h4", {}, "GIFs"), h("p", { class: "muted small", style: "margin:0 0 10px" }, "Send an animated GIF saved on your device (up to 2.5 MB)."), upload);
+    } else {
+      const grid = h("div", { class: "gif-grid" }), search = h("input", { placeholder: "Search GIFs", maxLength: 60 });
+      let t = null;
+      const run = async () => {
+        const term = search.value.trim();
+        const r = await rpc("gifSearch", { query: term });
+        if (search.value.trim() !== term || pickerOpen !== "gif") return;
+        if (!r.ok) { grid.replaceChildren(h("p", { class: "muted small" }, r.error)); return; }
+        if (r.busy) { t = setTimeout(run, 400); return; }
+        grid.replaceChildren(...(r.gifs.length ? r.gifs.map((g) => h("button", { type: "button", title: g.title, onclick: () => { sendSpecial({ kind: "gif", gifUrl: g.url }); closePicker(); } },
+          h("img", { src: g.preview, alt: g.title, loading: "lazy", referrerPolicy: "no-referrer" }))) : [h("p", { class: "muted small" }, "No GIFs found.")]));
+      };
+      search.addEventListener("input", () => { clearTimeout(t); t = setTimeout(run, 400); });
+      $("picker").replaceChildren(h("h4", {}, h("span", {}, "GIFs"), h("span", {}, "Powered by GIPHY")), h("div", { class: "form-row" }, search, upload), grid);
+      run(); search.focus();
+    }
+    $("picker").hidden = false;
+  };
+  $("imgBtn").onclick = () => { closePicker(); $("fileInput").accept = "image/jpeg,image/png,image/webp,image/gif"; $("fileInput").click(); };
+  $("fileInput").addEventListener("change", () => { const f = $("fileInput").files[0]; $("fileInput").value = ""; closePicker(); if (f) sendPicture(f); });
+  $("input").addEventListener("paste", (e) => {
+    const f = [...((e.clipboardData && e.clipboardData.files) || [])].find((x) => x.type.startsWith("image/"));
+    if (f) { e.preventDefault(); sendPicture(f); }
+  });
+
+  const MAX_MEDIA = 2.5 * 1024 * 1024;
+  // Photos are shrunk in the browser before sending. GIFs are sent as they are so they stay animated.
+  async function sendPicture(file) {
+    if (!current || $("input").disabled) return;
+    if (!/^image\/(jpeg|png|webp|gif)$/.test(file.type)) return toast("Can't send that file", "Choose a JPEG, PNG, WebP or GIF picture.", { bad: true });
+    let blob = file, w = 0, hh = 0;
+    try {
+      const bmp = await createImageBitmap(file);
+      w = bmp.width; hh = bmp.height;
+      if (file.type !== "image/gif") {
+        const scale = Math.min(1, 1600 / Math.max(w, hh));
+        w = Math.max(1, Math.round(w * scale)); hh = Math.max(1, Math.round(hh * scale));
+        const canvas = h("canvas", { width: w, height: hh }), ctx = canvas.getContext("2d");
+        ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, w, hh); ctx.drawImage(bmp, 0, 0, w, hh);
+        blob = await new Promise((res) => canvas.toBlob(res, "image/jpeg", 0.84));
+      }
+      bmp.close && bmp.close();
+    } catch { return toast("Can't read that picture", "The file may be damaged or in a format this browser can't open.", { bad: true }); }
+    if (!blob || blob.size > MAX_MEDIA) return toast("That file is too large", file.type === "image/gif" ? "GIFs can be up to 2.5 MB." : "Try a smaller picture.", { bad: true });
+    const caption = $("input").value.trim();
+    const sending = h("div", { class: "toast" }, h("b", {}, file.type === "image/gif" ? "Sending GIF…" : "Sending photo…")); $("toasts").append(sending);
+    const okSent = await sendSpecial({ text: caption, image: { data: await blob.arrayBuffer(), w, h: hh } });
+    sending.remove();
+    if (okSent && caption) $("input").value = "";
+  }
+
   let typingTimer = null, amTyping = false, typingIn = null;
   function setTyping(v) {
     if (v === amTyping && typingIn === current) return;
@@ -737,10 +858,10 @@
     if (c && c.archived) return; // archived chats stay quiet; the Archived Chats badge shows the count
     const title = m.convo === "group" ? `${nameOf(m.from, m.fromName)} in Everyone` : nameOf(m.from, m.fromName);
     if (!(m.convo === current && !$("chat").hidden)) {
-      toast(title, m.text.slice(0, 120), { onClick: () => { if (m.convo === "group") setView("home"); else { setView("messages"); openConvo(m.convo); } } });
+      toast(title, previewOf(m).slice(0, 120), { onClick: () => { if (m.convo === "group") setView("home"); else { setView("messages"); openConvo(m.convo); } } });
     }
     if (document.hidden && pref("notify") === "on" && "Notification" in window && Notification.permission === "granted") {
-      try { const n = new Notification(title, { body: m.convo === "group" ? m.text.slice(0, 120) : "New private message", tag: m.convo }); n.onclick = () => { window.focus(); n.close(); }; } catch {}
+      try { const n = new Notification(title, { body: m.convo === "group" ? previewOf(m).slice(0, 120) : "New private message", tag: m.convo }); n.onclick = () => { window.focus(); n.close(); }; } catch {}
     }
   }
 

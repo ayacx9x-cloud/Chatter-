@@ -8,7 +8,7 @@ const mod = require("./moderation");
 
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server, { maxHttpBufferSize: 1e5 });
+const io = new Server(server, { maxHttpBufferSize: 4e6 }); // room for one photo or GIF
 app.use(express.static(path.join(__dirname, "public")));
 
 const SECRET = process.env.SESSION_SECRET ||
@@ -19,6 +19,25 @@ const ADMIN_USERNAMES = String(process.env.ADMIN_USERNAME || "").split(",").map(
 const ROLES = { user: 0, support: 1, moderator: 2, super: 3 };
 const HOUR = 3600e3;
 const MAX_MSG = 2000;
+const MAX_MEDIA = 2.5 * 1024 * 1024;
+const GIPHY_KEY = process.env.GIPHY_API_KEY || ""; // optional: turns on GIF search. Kept on the server only.
+const STICKERS = ["😀", "😂", "🥹", "😍", "😎", "🤔", "😴", "😭", "😡", "🥳", "🤯", "🙏", "👍", "👎", "👏", "🙌", "💪", "🔥", "❤️", "💔",
+  "🎉", "💯", "⭐", "⚽", "🏏", "⛳", "🍕", "☕", "🐶", "🐱", "🌈", "✅"];
+// The first bytes of a file say what it really is, whatever the upload claims.
+function sniff(buf) {
+  if (buf.length < 12) return null;
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return "image/jpeg";
+  if (buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
+  if (buf.subarray(0, 4).toString("latin1") === "GIF8") return "image/gif";
+  if (buf.subarray(0, 4).toString("latin1") === "RIFF" && buf.subarray(8, 12).toString("latin1") === "WEBP") return "image/webp";
+  return null;
+}
+function giphyUrl(u) {
+  try {
+    const x = new URL(String(u));
+    return x.protocol === "https:" && /(^|\.)giphy\.com$/.test(x.hostname) && /\.(gif|webp)$/.test(x.pathname) && String(u).length < 600 ? x.href : null;
+  } catch { return null; }
+}
 const NAME_REJECT = "Your chosen name does not meet our community guidelines. Please choose another name.";
 const TAKEN = "This username is already taken. Please choose another.";
 
@@ -114,18 +133,23 @@ function kick(key, reason) {
 
 // ---------------------------------------------------------------- messages
 const MSG_SELECT = `
-  SELECT m.id, m.convo, lower(m.sender) AS skey, m.body, m.time, m.deleted, m.reply_to,
+  SELECT m.id, m.convo, lower(m.sender) AS skey, m.body, m.time, m.deleted, m.reply_to, m.kind, m.media_url,
+         md.w AS mw, md.h AS mh, (md.msg_id IS NOT NULL) AS has_media,
          u.display_name AS sname, u.color AS scolor, u.verified AS sver,
-         lower(r.sender) AS rkey, r.body AS rbody, r.deleted AS rdel, r.gone AS rgone, ru.display_name AS rname
+         lower(r.sender) AS rkey, r.body AS rbody, r.deleted AS rdel, r.gone AS rgone, r.kind AS rkind, ru.display_name AS rname
   FROM chat_messages m
+  LEFT JOIN (SELECT msg_id, w, h FROM chat_media) md ON md.msg_id = m.id
   LEFT JOIN chat_users u ON u.key = lower(m.sender)
   LEFT JOIN chat_messages r ON r.id = m.reply_to
   LEFT JOIN chat_users ru ON ru.key = lower(r.sender)`;
 const msgOut = (x) => ({
   id: Number(x.id), convo: x.convo, from: x.skey, fromName: x.sname || x.skey, color: x.scolor || 0, verified: !!x.sver,
   text: x.deleted ? "" : x.body, time: Number(x.time), deleted: x.deleted,
+  kind: x.deleted ? "text" : x.kind,
+  media: !x.deleted && x.has_media ? { w: x.mw, h: x.mh } : null,       // uploaded photo/GIF: fetched with the "media" request
+  url: !x.deleted && x.media_url ? x.media_url : null,                  // GIF from the GIF search
   reply: x.reply_to && x.rkey != null
-    ? { id: Number(x.reply_to), from: x.rkey, fromName: x.rname || x.rkey, text: x.rdel || x.rgone ? "" : x.rbody.slice(0, 140), deleted: x.rdel || x.rgone }
+    ? { id: Number(x.reply_to), from: x.rkey, fromName: x.rname || x.rkey, text: x.rdel || x.rgone ? "" : x.rbody.slice(0, 140), deleted: x.rdel || x.rgone, kind: x.rkind }
     : null,
 });
 async function getMessage(id) {
@@ -166,7 +190,7 @@ async function buildSync(key) {
               WHERE m.convo = c.id AND NOT m.gone AND lower(m.sender) <> $1
                 AND m.id > GREATEST(COALESCE(r.last_id, 0), COALESCE(cl.before_id, 0))
                 AND NOT EXISTS (SELECT 1 FROM chat_hidden h WHERE h.owner = $1 AND h.msg_id = m.id)) AS unread,
-            lm.body AS ltext, lm.time AS ltime, lm.skey AS lfrom, lm.deleted AS ldel
+            lm.body AS ltext, lm.time AS ltime, lm.skey AS lfrom, lm.deleted AS ldel, lm.kind AS lkind
      FROM chat_convos c
      JOIN chat_users o ON o.key = CASE WHEN c.a_key = $1 THEN c.b_key ELSE c.a_key END
      LEFT JOIN chat_read r ON r.owner = $1 AND r.convo = c.id
@@ -174,7 +198,7 @@ async function buildSync(key) {
      LEFT JOIN chat_archived ar ON ar.owner = $1 AND ar.convo = c.id
      LEFT JOIN chat_nicknames n ON n.owner = $1 AND n.target = o.key
      LEFT JOIN LATERAL (
-       SELECT m.body, m.time, lower(m.sender) AS skey, m.deleted FROM chat_messages m
+       SELECT m.body, m.time, lower(m.sender) AS skey, m.deleted, m.kind FROM chat_messages m
        WHERE m.convo = c.id AND NOT m.gone AND m.id > COALESCE(cl.before_id, 0)
          AND NOT EXISTS (SELECT 1 FROM chat_hidden h WHERE h.owner = $1 AND h.msg_id = m.id)
        ORDER BY m.id DESC LIMIT 1) lm ON TRUE
@@ -191,7 +215,7 @@ async function buildSync(key) {
       convos.push({
         id: x.id, other, archived: x.archived, unread: Number(x.unread), blocked: iBlocked.has(x.key),
         online: online.has(x.key) && !blockedMe.has(x.key),
-        last: x.ltime ? { text: x.ldel ? "" : x.ltext.slice(0, 80), time: Number(x.ltime), from: x.lfrom, deleted: x.ldel } : null,
+        last: x.ltime ? { text: x.ldel ? "" : x.ltext.slice(0, 80), time: Number(x.ltime), from: x.lfrom, deleted: x.ldel, kind: x.lkind } : null,
         createdAt: Number(x.created_at),
       });
     } else if (x.created_by === key) outgoing.push({ id: x.id, other, time: Number(x.created_at) });
@@ -219,6 +243,7 @@ async function buildSync(key) {
   return {
     me: meOut(me), convos, incoming, outgoing, blocks, nicknames, warnings,
     group: { unread: Number(g.unread) }, onlineCount: online.size,
+    stickers: STICKERS, gifSearch: !!GIPHY_KEY,
     announcements: anns, annUnseen: anns.filter((a) => a.id > Number(me.ann_seen)).length,
   };
 }
@@ -479,25 +504,45 @@ io.on("connection", (socket) => {
 
   async function pinsOf(convo, viewer) {
     return (await q(
-      `SELECT p.msg_id, p.pinned_by, p.time, pu.display_name AS by_name, m.body, lower(m.sender) AS skey, su.display_name AS sname
+      `SELECT p.msg_id, p.pinned_by, p.time, pu.display_name AS by_name, m.body, m.kind, lower(m.sender) AS skey, su.display_name AS sname
        FROM chat_pins p JOIN chat_messages m ON m.id = p.msg_id
        LEFT JOIN chat_users pu ON pu.key = p.pinned_by LEFT JOIN chat_users su ON su.key = lower(m.sender)
        WHERE p.convo = $1 AND NOT m.gone AND NOT m.deleted
          AND NOT EXISTS (SELECT 1 FROM chat_hidden h WHERE h.owner = $2 AND h.msg_id = m.id)
        ORDER BY p.time DESC`, [convo, viewer])).rows
       .map((p) => ({ id: Number(p.msg_id), by: p.pinned_by, byName: p.by_name || p.pinned_by, time: Number(p.time),
-        text: p.body.slice(0, 200), from: p.skey, fromName: p.sname || p.skey }));
+        text: p.body.slice(0, 200), kind: p.kind, from: p.skey, fromName: p.sname || p.skey }));
   }
 
-  handle("send", {}, async ({ convo, text, replyTo }) => {
-    if (now() - lastSent < 250) fail("You're sending messages too quickly.");
+  handle("send", {}, async ({ convo, text, replyTo, kind, sticker, gifUrl, image }) => {
+    if (now() - lastSent < (image ? 1500 : 250)) fail("You're sending messages too quickly.");
     lastSent = now();
     text = String(text ?? "").trim().slice(0, MAX_MSG);
-    if (!text) fail("Message is empty.");
+    let mediaUrl = null, upload = null;
+    if (kind === "sticker") {
+      if (!STICKERS.includes(sticker)) fail("That sticker isn't available.");
+      text = sticker;
+    } else if (kind === "gif" && gifUrl) {
+      mediaUrl = giphyUrl(gifUrl);
+      if (!mediaUrl) fail("That GIF can't be sent.");
+      text = "";
+    } else if (image) {
+      const data = Buffer.isBuffer(image.data) ? image.data : null;
+      if (!data || !data.length) fail("That picture couldn't be read.");
+      if (data.length > MAX_MEDIA) fail("That file is too large. The limit is 2.5 MB.");
+      const mime = sniff(data);
+      if (!mime) fail("Only JPEG, PNG, WebP and GIF pictures can be sent.");
+      const dim = (v) => Math.min(8192, Math.max(0, Math.round(Number(v)) || 0));
+      upload = { mime, data, w: dim(image.w), h: dim(image.h) };
+      kind = mime === "image/gif" ? "gif" : "image";
+    } else {
+      kind = "text";
+      if (!text) fail("Message is empty.");
+    }
     const acc = await access(me(), convo);
     await canAct(me());
     // Chats allow swearing and slang; only sexual words and comments are stopped.
-    if (mod.checkMessage(text)) fail("Your message wasn't sent. Sexual words and comments aren't allowed in chats.", { blockedContent: true });
+    if (kind !== "sticker" && text && mod.checkMessage(text)) fail("Your message wasn't sent. Sexual words and comments aren't allowed in chats.", { blockedContent: true });
     let shadow = false;
     if (acc.other) {
       if (await isBlocked(me(), acc.other)) fail("You have blocked this person. Unblock them to send a message.");
@@ -508,9 +553,13 @@ io.on("connection", (socket) => {
       const original = await getMessage(replyTo);
       if (original && original.convo === convo && !original.deleted) reply = original.id;
     }
-    const id = Number((await q(
-      `INSERT INTO chat_messages (convo, sender, recipient, body, time, reply_to) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`,
-      [convo, me(), acc.other, text, now(), reply])).rows[0].id);
+    const id = await tx(async (run) => {
+      const mid = Number((await run(
+        `INSERT INTO chat_messages (convo, sender, recipient, body, time, reply_to, kind, media_url) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+        [convo, me(), acc.other, text, now(), reply, kind, mediaUrl])).rows[0].id);
+      if (upload) await run("INSERT INTO chat_media (msg_id, mime, data, w, h) VALUES ($1,$2,$3,$4,$5)", [mid, upload.mime, upload.data, upload.w, upload.h]);
+      return mid;
+    });
     if (shadow) await q("INSERT INTO chat_hidden (owner, msg_id) VALUES ($1, $2) ON CONFLICT DO NOTHING", [acc.other, id]);
     const msg = await getMessage(id);
     if (acc.group) io.to("authed").emit("message", msg);
@@ -525,6 +574,42 @@ io.on("connection", (socket) => {
       }
     }
     return { id };
+  });
+
+  // A photo or uploaded GIF. Same membership check as reading the conversation.
+  handle("media", {}, async ({ id }) => {
+    const msg = await getMessage(id);
+    if (!msg || msg.deleted || !msg.media) fail("Picture not found.");
+    await access(me(), msg.convo);
+    const hidden = await q("SELECT 1 FROM chat_hidden WHERE owner = $1 AND msg_id = $2", [me(), msg.id]);
+    if (hidden.rowCount) fail("Picture not found.");
+    const r = (await q("SELECT mime, data FROM chat_media WHERE msg_id = $1", [msg.id])).rows[0];
+    if (!r) fail("Picture not found.");
+    return { mime: r.mime, data: r.data };
+  });
+
+  // GIF search (only when GIPHY_API_KEY is set on the server). Results are limited to a "PG" rating.
+  let lastGif = 0;
+  handle("gifSearch", {}, async ({ query }) => {
+    if (!GIPHY_KEY) return { enabled: false, gifs: [] };
+    if (now() - lastGif < 300) return { enabled: true, gifs: [], busy: true };
+    lastGif = now();
+    const term = clean(query, 60);
+    if (term && mod.checkMessage(term)) return { enabled: true, gifs: [] };
+    const url = new URL("https://api.giphy.com/v1/gifs/" + (term ? "search" : "trending"));
+    url.searchParams.set("api_key", GIPHY_KEY); url.searchParams.set("limit", "24"); url.searchParams.set("rating", "pg");
+    if (term) url.searchParams.set("q", term);
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(7000) });
+      if (!res.ok) fail("GIF search isn't available right now.");
+      const json = await res.json();
+      const gifs = (json.data || []).map((g) => {
+        const small = g.images && (g.images.fixed_width_small || g.images.fixed_width), big = g.images && (g.images.fixed_height || g.images.downsized || g.images.original);
+        return small && big && giphyUrl(big.url) && giphyUrl(small.url)
+          ? { preview: small.url, url: big.url, w: Number(big.width) || 0, h: Number(big.height) || 0, title: String(g.title || "GIF").slice(0, 80) } : null;
+      }).filter(Boolean);
+      return { enabled: true, gifs };
+    } catch (e) { if (e instanceof Err) throw e; fail("GIF search isn't available right now."); }
   });
 
   socket.on("typing", async (data) => {
@@ -554,7 +639,8 @@ io.on("connection", (socket) => {
     const acc = await access(me(), msg.convo);
     if (forEveryone) {
       if (msg.from !== me()) fail("You can only delete your own messages for everyone.");
-      await q("UPDATE chat_messages SET deleted = TRUE, body = '' WHERE id = $1", [msg.id]);
+      await q("UPDATE chat_messages SET deleted = TRUE, body = '', media_url = NULL WHERE id = $1", [msg.id]);
+      await q("DELETE FROM chat_media WHERE msg_id = $1", [msg.id]);
       await q("DELETE FROM chat_pins WHERE msg_id = $1", [msg.id]);
       const ev = { id: msg.id, convo: msg.convo };
       if (acc.group) io.to("authed").emit("messageDeleted", ev);

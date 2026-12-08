@@ -57,6 +57,13 @@ async function init(skeleton) {
   await q(`ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS deleted BOOLEAN NOT NULL DEFAULT FALSE`);
   await q(`ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS gone BOOLEAN NOT NULL DEFAULT FALSE`); // cleared by an administrator
   await q(`CREATE INDEX IF NOT EXISTS chat_messages_convo ON chat_messages (convo, id)`);
+  // kind: text | image | gif | sticker.  media_url: a GIF chosen from the GIF search (hosted by GIPHY).
+  await q(`ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'text'`);
+  await q(`ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS media_url TEXT`);
+  // Uploaded photos and GIFs live in the database, tied to their message (deleted together with it).
+  await q(`CREATE TABLE IF NOT EXISTS chat_media (
+    msg_id BIGINT PRIMARY KEY REFERENCES chat_messages(id) ON DELETE CASCADE,
+    mime TEXT NOT NULL, data BYTEA NOT NULL, w INTEGER NOT NULL DEFAULT 0, h INTEGER NOT NULL DEFAULT 0)`);
 
   // ---- private conversations: exactly two participant columns, so a third person is impossible by design
   await q(`CREATE TABLE IF NOT EXISTS chat_convos (

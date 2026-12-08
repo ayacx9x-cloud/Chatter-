@@ -15,6 +15,7 @@ Built with Node.js, Express, Socket.IO and PostgreSQL.
 |---|---|---|
 | `DATABASE_URL` | Yes | PostgreSQL connection string (for example from Neon). The site will not start without it. |
 | `ADMIN_USERNAME` | Yes, to get an admin | Username(s) that become **Super Administrator**, separated by commas. Example: `ayaan` |
+| `GIPHY_API_KEY` | Optional | Turns on GIF search inside the GIF button. Without it, people can still upload GIF files. |
 | `SESSION_SECRET` | Optional | Any long random text. If missing, one is derived from the database URL. |
 
 **To make yourself the administrator:** create your account on the site first, then add `ADMIN_USERNAME`
@@ -39,6 +40,13 @@ Super Administrator. From then on you can promote other people inside the Admin 
 
 **Chat messages**
 - Swearing, insults and slang are allowed. Only sexual words and comments are stopped: the message is not sent and the sender is told why.
+
+**Photos, stickers and GIFs**
+- Photos (JPEG, PNG, WebP) are shrunk in the browser and stored in the database. Animated GIF files up to 2.5 MB can be uploaded.
+- A built-in sticker set (large emoji).
+- Optional GIF search: add a free GIPHY API key as the `GIPHY_API_KEY` environment variable. Results are limited to a PG rating.
+- Pictures follow the same privacy rules as messages: only people in the conversation can load them.
+- Pictures are not scanned automatically. Use Report and Block for unwanted pictures.
 
 **Private conversations**
 - Exactly two people. To chat with someone you send them a friend request (they accept or decline), or send a private link.

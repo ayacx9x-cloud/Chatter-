@@ -82,7 +82,14 @@
     <div id="replyBar" hidden><div><b id="replyWho"></b><span id="replyText"></span></div>
       <button class="icon-btn" id="replyCancel" aria-label="Cancel reply">✕</button></div>
     <div id="composerNote" class="muted small" hidden></div>
+    <div id="picker" hidden></div>
     <form id="composer">
+      <div class="tools">
+        <button class="icon-btn" type="button" id="imgBtn" title="Send a photo" aria-label="Send a photo"></button>
+        <button class="icon-btn" type="button" id="stickerBtn" title="Stickers" aria-label="Stickers"></button>
+        <button class="icon-btn gif-btn" type="button" id="gifBtn" title="GIFs" aria-label="GIFs">GIF</button>
+      </div>
+      <input type="file" id="fileInput" accept="image/jpeg,image/png,image/webp,image/gif" hidden>
       <input id="input" maxlength="2000" autocomplete="off" placeholder="Type a message…">
       <button class="btn" type="submit" id="sendBtn">Send</button>
     </form>

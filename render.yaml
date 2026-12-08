@@ -10,3 +10,5 @@ services:
         sync: false
       - key: ADMIN_USERNAME
         sync: false
+      - key: GIPHY_API_KEY
+        sync: false

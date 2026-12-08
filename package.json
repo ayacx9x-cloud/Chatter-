@@ -1,7 +1,7 @@
 {
-  "name": "chat-site",
-  "version": "2.0.0",
-  "description": "Real-time chat site with usernames, a group chat and private chats",
+  "name": "chatter",
+  "version": "3.0.0",
+  "description": "Chatter: private messaging with real-name accounts, name moderation and an administrator dashboard",
   "main": "server.js",
   "scripts": { "start": "node server.js" },
   "engines": { "node": ">=18" },

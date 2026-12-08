@@ -1,10 +1,12 @@
 services:
   - type: web
-    name: chat-site
+    name: chatter
     runtime: node
     plan: free
     buildCommand: npm install
     startCommand: npm start
     envVars:
       - key: DATABASE_URL
+        sync: false
+      - key: ADMIN_USERNAME
         sync: false

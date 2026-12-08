@@ -1,54 +1,77 @@
-# Chat Site
+# Chatter
 
-A real-time chat website. Everyone who opens it signs in with a username and password, then can talk in the
-group chat ("Everyone") or privately with any other person. Built with Node.js, Express, Socket.IO and PostgreSQL.
-
-## Features
-- Username + password accounts (first sign-in creates the account)
-- One group chat with everyone, plus private one-to-one chats
-- Messages and accounts are saved in a database
-- Save any person under your own name for them ("Save as…" in a private chat); only you see it
-- Reply to a message, delete a message for everyone (your own) or just for you, and clear a chat for yourself
-- "Seen" / "Not seen" on your messages in private chats
-- An "about" line for each person, shown in private chats
-- Online/offline dots, unread badges, typing indicator
-- Works on phones and desktops
+A private messaging platform: real-name accounts with unique usernames, a group chat, private two-person
+conversations, multilingual name moderation and a full administrator dashboard.
+Built with Node.js, Express, Socket.IO and PostgreSQL.
 
 ## Files
-- `server.js` – the chat server
-- `store.js` – saves users and messages (PostgreSQL, or a local `data.json` file if no database is set)
-- `public/index.html` – the web page
-- `render.yaml`, `package.json` – deployment settings
+- `server.js` – the server: accounts, conversations, permissions, administration
+- `db.js` – database tables and constraints (created and upgraded automatically on start)
+- `moderation.js` – the name filter (usernames and display names) and the chat check (sexual words and comments only)
+- `public/index.html`, `public/app.css`, `public/app.js` – the web app
 
-## 1. Put it on GitHub
-Create a new repository and upload every file in this folder. Keep `index.html` inside the `public` folder.
-Do not upload `node_modules` or `data.json`.
+## Settings (environment variables on Render)
+| Name | Needed | What it is |
+|---|---|---|
+| `DATABASE_URL` | Yes | PostgreSQL connection string (for example from Neon). The site will not start without it. |
+| `ADMIN_USERNAME` | Yes, to get an admin | Username(s) that become **Super Administrator**, separated by commas. Example: `ayaan` |
+| `SESSION_SECRET` | Optional | Any long random text. If missing, one is derived from the database URL. |
 
-## 2. Create a database (this is what keeps chats saved)
-Render's free web services wipe their local files on every restart, so chats must live in a database.
+**To make yourself the administrator:** create your account on the site first, then add `ADMIN_USERNAME`
+with your username on Render (Environment tab) and save. The service restarts and your account becomes
+Super Administrator. From then on you can promote other people inside the Admin Dashboard.
 
-- Easiest for the long term: create a free PostgreSQL database at a provider such as Neon (neon.tech)
-  and copy its **connection string** (it starts with `postgres://` or `postgresql://`).
-- Or use Render: **New > Postgres > Free**, then copy the **Internal Database URL**.
-  Note: Render's free databases expire 30 days after creation unless upgraded.
+## What it does
+**Accounts**
+- Register with first name, last name, a unique username and a password. The real name is what others see.
+- Usernames are unique in the database (primary key), not case-sensitive, and look-alikes are refused
+  (`Ayaan`, `ayaan`, `aya.an`, `4yaan`-style tricks). The form checks availability while you type.
+- Passwords are stored hashed (scrypt). Changing your password signs out other devices.
 
-## 3. Deploy on Render
-1. **New > Web Service**, connect your GitHub repository.
-2. Runtime **Node**, Build Command `npm install`, Start Command `npm start`, Instance type **Free**.
-3. Under **Environment**, add a variable named `DATABASE_URL` and paste the connection string from step 2.
-4. Create the service. Render gives you a link like `https://your-name.onrender.com` to share.
+**Name moderation** (usernames and display names only)
+- Works across English, Hindi (Devanagari and Hinglish), Urdu, Punjabi, Bengali, Tamil, Telugu, Marathi,
+  Gujarati, Malayalam, Kannada, Arabic, Spanish, French, German and more.
+- Sees through numbers, symbols, spaces, dots and repeated letters used to disguise a word.
+- Real names that only *contain* a blocked sequence (Harshit, Dikshit, Nazia, Gandhi...) are allowed.
+- Names that are offensive in one language but real names in another are allowed and sent to administrators for review.
+- Administrators can add their own blocked or allowed words, and test any name, from the dashboard.
+- It is a rule-based filter, so it will not catch everything. The review queue and reports cover the rest.
 
-The tables are created automatically the first time the server starts.
-In the Render logs you should see `storage: postgres`. If it says `storage: file`, `DATABASE_URL` is missing
-and chats will be lost on restart.
+**Chat messages**
+- Swearing, insults and slang are allowed. Only sexual words and comments are stopped: the message is not sent and the sender is told why.
 
-## Run on your computer
-```
-npm install
-npm start
-```
-Open http://localhost:3000 (without `DATABASE_URL`, data is saved to `data.json`).
+**Private conversations**
+- Exactly two people. To chat with someone you send them a friend request (they accept or decline), or send a private link.
+- Links are unguessable, single-use, can expire (1 hour, 24 hours, 7 days) and can be revoked.
+- Every request is checked on the server: only the two participants can read, send, pin or clear.
+- Replies, delete for me / for everyone, pinned messages, sent / delivered / seen, typing, unread counts.
+- Archive (kept under Archived Chats, nothing deleted; archived chats stay quiet but show an unread count).
+- Block (they cannot message or invite you or see you online, and are not told), report a user.
+
+**Administration** (roles: Super Administrator, Moderator, Support Administrator)
+- Dashboard with live statistics and charts, user search and profiles.
+- Warning, temporary restriction, temporary suspension, permanent ban. Each needs a reason and is recorded.
+- Name review queue, user reports, announcements (priority, audience, pinned, temporary).
+- Clear messages from chosen conversations or the whole platform, with confirmations. Administrators see who
+  is in a conversation and how many messages, never the content.
+- Audit log of every administrator action.
+- Opening the dashboard asks for the password again; access locks after 30 minutes.
+
+| | Support | Moderator | Super |
+|---|---|---|---|
+| View statistics, users, reports, audit log | ✓ | ✓ | ✓ |
+| Review names, resolve reports, warn, restrict, suspend | | ✓ | ✓ |
+| Ban / unban, manage roles, announcements, clear messages, filter words | | | ✓ |
+
+## Deploy
+1. Upload all files to your GitHub repository (keep the `public` folder).
+2. On Render: build command `npm install`, start command `npm start`.
+3. Set `DATABASE_URL` and `ADMIN_USERNAME` under Environment.
+4. Deploy. The database upgrades itself; existing accounts, chats and messages are kept.
 
 ## Good to know
-- There is no "forgot password" feature. A forgotten password means that username can't be recovered.
-- On Render's free plan the server sleeps after 15 minutes without visitors; the next visit takes about a minute.
+- Profile pictures are coloured initials; there is no photo upload.
+- "Verified" is a badge an administrator gives after checking a name. No identity documents are collected.
+- There is no "forgot password". A Super Administrator cannot reset passwords either.
+- People who registered before this update are asked for their real first and last name the next time they open the site.
+- On Render's free plan the server sleeps after 15 minutes without visitors.
